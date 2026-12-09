@@ -15,6 +15,7 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -33,6 +34,7 @@ import android.net.NetworkRequest;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Bundle;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.text.InputFilter;
 import android.text.InputType;
@@ -107,9 +109,12 @@ public class MainActivity extends Activity {
     // and the clock override ("12" or "24"; absent follows the TV).
     private static final String PREF_INPUT_NAMES = "inputnames", PREF_HIDDEN_INPUTS = "hiddeninputs";
     private static final String PREF_CLOCK = "clock", PREF_FAKE_INPUTS = "fakeinputs";
+    private static final String PREF_CUSTOM_IMAGE = "custom_image_uri";
     // The throwaway input install.sh adds with FAKE_INPUT=1. It has no HDMI port behind it; it is
     // there so an emulator, which has no inputs of its own, still has a tile to test with.
     private static final String FAKE_INPUT_PKG = "com.ansub.fakeinput";
+    // Request code for custom image picker
+    private static final int REQUEST_CUSTOM_IMAGE = 0xCAFE;
     // Names an input can be given with the remote alone: no keyboard, no typing.
     private static final String[] INPUT_PRESETS = {"TV", "PlayStation", "Xbox", "Switch", "Laptop", "PC", "Blu-ray", "Soundbar"};
     // TCL keeps its own Picture and Sound panels in a service; Android's Sound page is missing there.
@@ -135,7 +140,7 @@ public class MainActivity extends Activity {
     // white labels stay easy to read. Only colours, no images, so every one costs the same as Dusk,
     // the default.
     private static final String[] WALLPAPER_NAMES = {"Dusk", "Midnight", "Plum", "Forest", "Graphite", "Ocean", "Ember",
-            "Sunset", "Lagoon", "Aurora", "Coral", "Iris", "Meadow", "Gold"};
+            "Sunset", "Lagoon", "Aurora", "Coral", "Iris", "Meadow", "Gold", "Custom Image"};
     private static final int[][] WALLPAPERS = {
         {0xFF15100F, 0xFF0A0809, 0xFF050405, 0x36FF8048, 0x2EAA3C8C},
         {0xFF0E1220, 0xFF080A13, 0xFF040509, 0x384A6CFF, 0x2E5A3CC8},
@@ -450,31 +455,189 @@ public class MainActivity extends Activity {
     }
 
     // The saved wallpaper, as an index into WALLPAPERS (Dusk if none is saved).
+    // Returns -1 if custom image is selected.
     private int wallpaper() {
         String saved = getSharedPreferences(PREFS, 0).getString("wallpaper", null);
+        if ("custom_image".equals(saved)) return -1;
         return Math.max(0, Arrays.asList(WALLPAPER_NAMES).indexOf(saved));
     }
 
+    // Load custom image URI from preferences
+    private Uri customImageUri() {
+        String uriStr = getSharedPreferences(PREFS, 0).getString(PREF_CUSTOM_IMAGE, null);
+        return uriStr != null ? Uri.parse(uriStr) : null;
+    }
+
     private void showWallpaper(int i) {
-        getWindow().setBackgroundDrawable(background(WALLPAPERS[i]));
+        if (i == -1) {
+            // Custom image
+            Uri uri = customImageUri();
+            if (uri != null) {
+                getWindow().setBackgroundDrawable(background(uri));
+            } else {
+                // Fallback to Dusk
+                getWindow().setBackgroundDrawable(background(WALLPAPERS[0]));
+            }
+        } else {
+            getWindow().setBackgroundDrawable(background(WALLPAPERS[i]));
+        }
+    }
+
+    // Background from custom image URI
+    private Drawable background(Uri uri) {
+        int w = getResources().getDisplayMetrics().widthPixels;
+        int h = getResources().getDisplayMetrics().heightPixels;
+        try {
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inJustDecodeBounds = true;
+            BitmapFactory.decodeStream(getContentResolver().openInputStream(uri), null, opts);
+            int iw = opts.outWidth, ih = opts.outHeight;
+            if (iw <= 0 || ih <= 0) throw new IllegalArgumentException("Invalid image dimensions");
+            // Calculate sample size to fit within screen bounds
+            int sampleSize = 1;
+            while (iw / sampleSize > w * 2 || ih / sampleSize > h * 2) {
+                sampleSize *= 2;
+            }
+            opts = new BitmapFactory.Options();
+            opts.inSampleSize = sampleSize;
+            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            Bitmap bm = BitmapFactory.decodeStream(getContentResolver().openInputStream(uri), null, opts);
+            if (bm == null) throw new IllegalArgumentException("Failed to decode image");
+            // Center crop to screen
+            float s = Math.max((float) w / bm.getWidth(), (float) h / bm.getHeight());
+            int dw = Math.round(bm.getWidth() * s), dh = Math.round(bm.getHeight() * s);
+            Bitmap scaled = Bitmap.createScaledBitmap(bm, dw, dh, true);
+            if (scaled != bm) bm.recycle();
+            Bitmap cropped = Bitmap.createBitmap(scaled, (dw - w) / 2, (dh - h) / 2, w, h);
+            if (cropped != scaled) scaled.recycle();
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                Bitmap hw = cropped.copy(Bitmap.Config.HARDWARE, false);
+                if (hw != null) {
+                    cropped.recycle();
+                    cropped = hw;
+                }
+            }
+            return new BitmapDrawable(getResources(), cropped);
+        } catch (Throwable t) {
+            // Fallback to Dusk gradient
+            return background(WALLPAPERS[0]);
+        }
     }
 
     // The wallpapers, each with a small dot of its colours. Moving through the list shows each one
     // behind the panel; OK keeps it, Back goes back to the one before.
     private void showWallpapers() {
         final int size = px(40);
-        panel(Strings.t("Wallpaper"), Arrays.asList(WALLPAPER_NAMES), pos -> {
-            int[] c = WALLPAPERS[pos];
-            GradientDrawable dot = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                    new int[] {glow(c[3], c[0]), c[1], glow(c[4], c[0])});
-            dot.setShape(GradientDrawable.OVAL);
-            dot.setStroke(Math.max(1, px(2)), 0x26FFFFFF);
-            dot.setSize(size, size);
-            return dot;
+        // Build list with custom image option at the end
+        List<String> names = new ArrayList<>(Arrays.asList(WALLPAPER_NAMES));
+        panel(Strings.t("Wallpaper"), names, pos -> {
+            if (pos == WALLPAPER_NAMES.length - 1) {
+                // Custom Image option
+                Uri uri = customImageUri();
+                if (uri != null) {
+                    // Show thumbnail of current custom image
+                    try {
+                        BitmapFactory.Options opts = new BitmapFactory.Options();
+                        opts.inJustDecodeBounds = true;
+                        BitmapFactory.decodeStream(getContentResolver().openInputStream(uri), null, opts);
+                        int sample = calculateInSampleSize(opts.outWidth, opts.outHeight, size, size);
+                        opts = new BitmapFactory.Options();
+                        opts.inSampleSize = sample;
+                        opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                        Bitmap bm = BitmapFactory.decodeStream(getContentResolver().openInputStream(uri), null, opts);
+                        if (bm != null) {
+                            Bitmap thumb = Bitmap.createScaledBitmap(bm, size, size, true);
+                            if (thumb != bm) bm.recycle();
+                            return new BitmapDrawable(getResources(), thumb);
+                        }
+                    } catch (Throwable ignored) {}
+                }
+                // Placeholder for "Choose image"
+                GradientDrawable dot = new GradientDrawable();
+                dot.setShape(GradientDrawable.OVAL);
+                dot.setStroke(Math.max(1, px(2)), 0x80FFFFFF);
+                dot.setSize(size, size);
+                return dot;
+            } else {
+                int[] c = WALLPAPERS[pos];
+                GradientDrawable dot = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                        new int[] {glow(c[3], c[0]), c[1], glow(c[4], c[0])});
+                dot.setShape(GradientDrawable.OVAL);
+                dot.setStroke(Math.max(1, px(2)), 0x26FFFFFF);
+                dot.setSize(size, size);
+                return dot;
+            }
         }, size, wallpaper(), this::showWallpaper, which -> {
-            getSharedPreferences(PREFS, 0).edit().putString("wallpaper", WALLPAPER_NAMES[which]).apply();
-            showWallpaper(which);
+            if (which == WALLPAPER_NAMES.length - 1) {
+                // Custom Image selected
+                Uri uri = customImageUri();
+                if (uri != null) {
+                    // Already has custom image - offer to change or remove
+                    showCustomImageOptions();
+                } else {
+                    // Pick new image
+                    pickCustomImage();
+                }
+            } else {
+                getSharedPreferences(PREFS, 0).edit().putString("wallpaper", WALLPAPER_NAMES[which]).apply();
+                getSharedPreferences(PREFS, 0).edit().remove(PREF_CUSTOM_IMAGE).apply();
+                showWallpaper(which);
+            }
         });
+    }
+
+    private int calculateInSampleSize(int width, int height, int reqWidth, int reqHeight) {
+        int inSampleSize = 1;
+        if (height > reqHeight || width > reqWidth) {
+            final int halfHeight = height / 2;
+            final int halfWidth = width / 2;
+            while ((halfHeight / inSampleSize) >= reqHeight && (halfWidth / inSampleSize) >= reqWidth) {
+                inSampleSize *= 2;
+            }
+        }
+        return inSampleSize;
+    }
+
+    private void showCustomImageOptions() {
+        List<String> options = Arrays.asList(
+            Strings.t("Choose image"),
+            Strings.t("Remove custom image")
+        );
+        panel(Strings.t("Custom Image"), options, null, 0, -1, null, which -> {
+            if (which == 0) {
+                pickCustomImage();
+            } else {
+                // Remove custom image
+                getSharedPreferences(PREFS, 0).edit().remove(PREF_CUSTOM_IMAGE).apply();
+                getSharedPreferences(PREFS, 0).edit().putString("wallpaper", WALLPAPER_NAMES[0]).apply();
+                showWallpaper(0);
+            }
+        });
+    }
+
+    private void pickCustomImage() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.setType("image/*");
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, false);
+        startActivityForResult(intent, REQUEST_CUSTOM_IMAGE);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_CUSTOM_IMAGE && resultCode == RESULT_OK && data != null) {
+            Uri uri = data.getData();
+            if (uri != null) {
+                // Take persistable URI permission
+                final int takeFlags = data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                try { getContentResolver().takePersistableUriPermission(uri, takeFlags); } catch (SecurityException ignored) {}
+                // Save URI and set as wallpaper
+                getSharedPreferences(PREFS, 0).edit().putString(PREF_CUSTOM_IMAGE, uri.toString()).apply();
+                getSharedPreferences(PREFS, 0).edit().putString("wallpaper", "custom_image").apply();
+                showWallpaper(-1);
+            }
+        }
     }
 
     // A glow colour made solid over the base, three times as strong, so a small dot shows it.
