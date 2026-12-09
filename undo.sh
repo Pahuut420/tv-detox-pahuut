@@ -61,6 +61,8 @@ if [ -n "$failed" ]; then
 fi
 # In the same argument as rm, like the read above: Git Bash on Windows turns an argument that starts with / into a Windows path.
 adb -s "$TV" shell "rm -f $LIST"
+# Clear saved settings so a reinstall does not start from stale ones.
+adb -s "$TV" shell pm clear com.ansub.tvhome >/dev/null 2>&1 || true
 # The throwaway input install.sh can add with FAKE_INPUT=1 (testing on an emulator).
 adb -s "$TV" uninstall com.ansub.fakeinput >/dev/null 2>&1 || true
 adb -s "$TV" uninstall com.ansub.tvhome >/dev/null 2>&1 || true
