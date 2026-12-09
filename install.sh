@@ -199,7 +199,7 @@ if [ -n "$may_turn_off" ] && [ "$(current_home)" != "$ME" ]; then
     answer=${YES:+y}
     if [ -z "$answer" ]; then
       printf "Turn it off so Home opens your new home screen? You can undo this with undo.sh. [y/N] "
-      read answer </dev/tty || answer=n
+      read -r answer </dev/tty 2>/dev/null || read -r answer || answer=n
     fi
     case "$answer" in
       y|Y|yes) turn_off $others ;;
@@ -242,7 +242,7 @@ if [ -n "$may_turn_off" ] && [ "$(current_home | sed 's|/.*||')" = "$WRAITH" ] \
       elif [ -n "$YES" ]; then answer=n
       else
         printf "Turn off the setup app too? [y/N] "
-        read answer </dev/tty || answer=n
+        read -r answer </dev/tty 2>/dev/null || read -r answer || answer=n
       fi
       case "$answer" in
         y|Y|yes) turn_off "$WRAITH" ;;
@@ -311,6 +311,9 @@ if [ -n "$revert_apps" ] && [ -z "$home_ok" ]; then
 fi
 
 adb -s "$TV" shell input keyevent KEYCODE_HOME
+# Close network debugging (port 5555 is plaintext).
+sh_tv settings put global adb_enabled 0 2>/dev/null || true
+sh_tv settings put global adb_wifi_enabled 0 2>/dev/null || true
 if [ -n "$home_ok" ]; then
   echo "Done. Press Home on your remote to see it."
   case "$winner" in
